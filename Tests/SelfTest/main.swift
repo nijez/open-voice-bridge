@@ -2184,6 +2184,19 @@ check(
     "BLE connect policy: the overview pill shows a re-pair hint only for the removed-bond status"
 )
 
+do {
+    var plan = BluetoothDiscoveryPlan()
+    check(plan.takeUseSavedIdentifier(), "BLE discovery plan: first cycle tries the saved identifier")
+    plan.noteConnectTimeout()
+    check(!plan.takeUseSavedIdentifier(), "BLE discovery plan: after a timeout the next cycle scans instead (new identifier after re-pair)")
+    check(plan.takeUseSavedIdentifier(), "BLE discovery plan: the saved identifier is kept and retried after the scan window, not discarded")
+    check(
+        BluetoothConnectPolicy.scanPollsBeforeRetryingSaved >= 2 &&
+            BluetoothConnectPolicy.scanPollsBeforeRetryingSaved <= 6,
+        "BLE discovery plan: the scan window is bounded so a sleeping bonded remote is retried directly"
+    )
+}
+
 print("RESULT passed=\(passed) failed=\(failed)")
 if failed > 0 {
     exit(1)

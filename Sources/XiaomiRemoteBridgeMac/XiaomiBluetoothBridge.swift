@@ -119,6 +119,7 @@ final class XiaomiBluetoothBridge: NSObject {
     private var initializationTimeoutWorkItem: DispatchWorkItem?
     private var connectTimeoutWorkItem: DispatchWorkItem?
     private var connectedPeripheralPollWorkItem: DispatchWorkItem?
+    private var discoveryPlan = BluetoothDiscoveryPlan()
     private var pairingHealth = BluetoothPairingHealth()
     private var capabilitiesRequested = false
     private var capabilitiesConfirmed = false
@@ -165,6 +166,12 @@ final class XiaomiBluetoothBridge: NSObject {
     func start() {
         shouldRun = true
         reconnectWorkItem?.cancel()
+        if case .disconnecting = lifecycle {
+            // stop() is still waiting for a cancel callback that may never come;
+            // drop that central now instead of ignoring this start().
+            finishAttempt(reconnectAfter: 0.1)
+            return
+        }
         beginConnectionCycle()
     }
 
@@ -251,7 +258,8 @@ final class XiaomiBluetoothBridge: NSObject {
         else { return }
         resetPeripheral()
 
-        if let identifier = settings.peripheralIdentifier,
+        if discoveryPlan.takeUseSavedIdentifier(),
+           let identifier = settings.peripheralIdentifier,
            let saved = central.retrievePeripherals(withIdentifiers: [identifier]).first {
             connect(saved, using: central, generation: generation)
             return
@@ -269,10 +277,14 @@ final class XiaomiBluetoothBridge: NSObject {
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
         )
         AppLogger.shared.write("BLE SCANNING")
-        scheduleConnectedPeripheralPoll(using: central, generation: generation)
+        scheduleConnectedPeripheralPoll(using: central, generation: generation, remaining: BluetoothConnectPolicy.scanPollsBeforeRetryingSaved)
     }
 
-    private func scheduleConnectedPeripheralPoll(using central: CBCentralManager, generation: UInt64) {
+    private func scheduleConnectedPeripheralPoll(
+        using central: CBCentralManager,
+        generation: UInt64,
+        remaining: Int
+    ) {
         connectedPeripheralPollWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self,
@@ -288,7 +300,17 @@ final class XiaomiBluetoothBridge: NSObject {
                 self.connect(connected, using: central, generation: generation)
                 return
             }
-            self.scheduleConnectedPeripheralPoll(using: central, generation: generation)
+            if remaining <= 1, self.settings.peripheralIdentifier != nil {
+                // Scan window over: go back to a direct connect on the saved
+                // identifier (catches directed advertising a scan never sees).
+                self.finishAttempt(reconnectAfter: 0.1)
+                return
+            }
+            self.scheduleConnectedPeripheralPoll(
+                using: central,
+                generation: generation,
+                remaining: max(remaining - 1, 1)
+            )
         }
         connectedPeripheralPollWorkItem = work
         DispatchQueue.main.asyncAfter(
@@ -345,9 +367,9 @@ final class XiaomiBluetoothBridge: NSObject {
                 )
                 central.cancelPeripheralConnection(candidate)
                 // The saved identifier may belong to a bond that was replaced
-                // (re-pairing can assign a new identifier). Fall back to the
-                // system-connected lookup and scan instead of retrying it forever.
-                self.settings.peripheralIdentifier = nil
+                // (re-pairing can assign a new identifier): scan next cycle,
+                // but keep the identifier for a later direct retry.
+                self.discoveryPlan.noteConnectTimeout()
                 // Drop this central entirely: any late callback for the cancelled
                 // attempt then fails the `self.central === central` guard.
                 self.finishAttempt(reconnectAfter: 1)
@@ -764,7 +786,6 @@ extension XiaomiBluetoothBridge: CBCentralManagerDelegate {
         else { return }
         connectTimeoutWorkItem?.cancel()
         connectTimeoutWorkItem = nil
-        pairingHealth.markConnected()
         lifecycle = .discovering(generation)
         state = .discovering
         startInitializationTimeout(generation: generation)
@@ -960,6 +981,8 @@ extension XiaomiBluetoothBridge {
             return
         }
         subscribedUUIDs.insert(characteristic.uuid)
+        // Writing the CCCD needs the encrypted, bonded link.
+        pairingHealth.markConnected()
         requestCapabilitiesIfPossible()
     }
 

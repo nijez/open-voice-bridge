@@ -140,6 +140,11 @@ enum BluetoothConnectPolicy {
     /// with directed advertising that a scan never reports).
     static let connectedPeripheralPollInterval: TimeInterval = 10
 
+    /// After a timeout the bridge scans for this many poll intervals, then goes
+    /// back to a direct connect on the saved identifier (which still catches a
+    /// bonded remote that reconnects with directed advertising).
+    static let scanPollsBeforeRetryingSaved = 3
+
     static let pairingRemovedPrefix = "配对已失效"
     static let pairingRemovedMessage =
         "配对已失效：请在系统设置 › 蓝牙中忘记该遥控器，再让遥控器进入配对模式（通常同时按住主页键和菜单键）重新配对"
@@ -184,8 +189,29 @@ struct BluetoothPairingHealth: Equatable {
         if kind == .pairingRemoved { needsRepair = true }
     }
 
-    /// A successful link-layer connect proves macOS and the remote share a bond.
+    /// Call once an encrypted operation (notification subscribe) succeeds: only
+    /// that proves macOS and the remote still share a bond.
     mutating func markConnected() {
         needsRepair = false
+    }
+}
+
+/// Alternates between a direct connect on the saved identifier and a scan, so a
+/// stale identifier (e.g. after re-pairing) cannot trap the bridge, while a
+/// sleeping bonded remote is still retried directly.
+struct BluetoothDiscoveryPlan: Equatable {
+    private var scanNext = false
+
+    mutating func noteConnectTimeout() {
+        scanNext = true
+    }
+
+    /// Whether this cycle may use the saved identifier. Consumes a pending scan.
+    mutating func takeUseSavedIdentifier() -> Bool {
+        if scanNext {
+            scanNext = false
+            return false
+        }
+        return true
     }
 }
