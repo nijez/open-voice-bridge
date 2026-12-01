@@ -121,3 +121,64 @@ enum ATVVSessionGate {
             ATVVProtocol.supportsAudio(sampleRate: sampleRate)
     }
 }
+
+enum BluetoothConnectFailureKind: Equatable {
+    /// The remote dropped its bond but macOS still holds the old keys. Retrying
+    /// can never succeed until the user forgets and re-pairs the remote.
+    case pairingRemoved
+    case transient
+}
+
+enum BluetoothConnectPolicy {
+    /// CoreBluetooth never times out a pending `connect`. Bound it so a hung
+    /// attempt (remote asleep, bond replaced while connecting) is retried with a
+    /// fresh central instead of waiting forever.
+    static let connectTimeout: TimeInterval = 20
+
+    static let pairingRemovedMessage =
+        "配对已失效：请在系统设置 › 蓝牙中忘记该遥控器，再让遥控器进入配对模式（通常同时按住主页键和菜单键）重新配对"
+
+    /// `CBError.peerRemovedPairingInformation`. Matched by domain/code so this
+    /// policy stays free of CoreBluetooth and can run in the self-test.
+    private static let coreBluetoothErrorDomain = "CBErrorDomain"
+    private static let peerRemovedPairingInformationCode = 14
+
+    static func classify(errorDomain: String?, code: Int?) -> BluetoothConnectFailureKind {
+        guard errorDomain == coreBluetoothErrorDomain,
+              code == peerRemovedPairingInformationCode
+        else { return .transient }
+        return .pairingRemoved
+    }
+
+    static func classify(_ error: Error?) -> BluetoothConnectFailureKind {
+        guard let error else { return .transient }
+        let nsError = error as NSError
+        return classify(errorDomain: nsError.domain, code: nsError.code)
+    }
+
+    static func retryDelay(after kind: BluetoothConnectFailureKind) -> TimeInterval {
+        switch kind {
+        case .transient: return 3
+        case .pairingRemoved: return 10
+        }
+    }
+
+    /// Short label for the connection overview pill, or nil to keep the default.
+    static func compactStatus(for connectionStatus: String) -> String? {
+        connectionStatus == pairingRemovedMessage ? "需重新配对" : nil
+    }
+}
+
+/// Remembers that the bond was rejected across reconnect cycles, so the
+/// "re-pair" warning is not overwritten by the next "connecting" attempt.
+struct BluetoothPairingHealth: Equatable {
+    private(set) var needsRepair = false
+
+    mutating func record(_ kind: BluetoothConnectFailureKind) {
+        if kind == .pairingRemoved { needsRepair = true }
+    }
+
+    mutating func markReady() {
+        needsRepair = false
+    }
+}

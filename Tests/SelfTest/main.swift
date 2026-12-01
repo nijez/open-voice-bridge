@@ -2127,6 +2127,52 @@ check(
     "DJI Mic 2 identity: rejects lookalikes and unrelated microphones"
 )
 
+// MARK: - BLE connect policy (stale bond + hung connect)
+
+check(
+    BluetoothConnectPolicy.classify(errorDomain: "CBErrorDomain", code: 14) == .pairingRemoved,
+    "BLE connect policy: CBError.peerRemovedPairingInformation (14) is classified as pairing removed"
+)
+check(
+    BluetoothConnectPolicy.classify(errorDomain: "CBErrorDomain", code: 6) == .transient &&
+        BluetoothConnectPolicy.classify(errorDomain: "NSPOSIXErrorDomain", code: 14) == .transient &&
+        BluetoothConnectPolicy.classify(errorDomain: nil, code: nil) == .transient,
+    "BLE connect policy: other errors, other domains, and missing errors stay transient"
+)
+check(
+    BluetoothConnectPolicy.retryDelay(after: .transient) == 3 &&
+        BluetoothConnectPolicy.retryDelay(after: .pairingRemoved) > 3,
+    "BLE connect policy: transient failures keep the 3 s retry, a removed bond backs off"
+)
+check(
+    BluetoothConnectPolicy.connectTimeout > 0 && BluetoothConnectPolicy.connectTimeout <= 30,
+    "BLE connect policy: a pending connect is bounded instead of waiting forever"
+)
+check(
+    BluetoothConnectPolicy.pairingRemovedMessage.contains("配对已失效") &&
+        BluetoothConnectPolicy.pairingRemovedMessage.contains("忘记") &&
+        !BluetoothConnectPolicy.pairingRemovedMessage.contains("正在") &&
+        !BluetoothConnectPolicy.pairingRemovedMessage.contains("连接中"),
+    "BLE connect policy: the removed-bond message tells the user to forget and re-pair and is not shown as connecting"
+)
+do {
+    var health = BluetoothPairingHealth()
+    check(!health.needsRepair, "BLE pairing health: starts healthy")
+    health.record(.transient)
+    check(!health.needsRepair, "BLE pairing health: a transient failure does not demand re-pairing")
+    health.record(.pairingRemoved)
+    check(health.needsRepair, "BLE pairing health: a removed bond demands re-pairing")
+    health.record(.transient)
+    check(health.needsRepair, "BLE pairing health: a later timeout does not hide the removed-bond warning")
+    health.markReady()
+    check(!health.needsRepair, "BLE pairing health: a fully initialized connection clears the warning")
+}
+check(
+    BluetoothConnectPolicy.compactStatus(for: BluetoothConnectPolicy.pairingRemovedMessage) == "需重新配对" &&
+        BluetoothConnectPolicy.compactStatus(for: "正在连接遥控器") == nil,
+    "BLE connect policy: the overview pill shows a re-pair hint only for the removed-bond status"
+)
+
 print("RESULT passed=\(passed) failed=\(failed)")
 if failed > 0 {
     exit(1)

@@ -117,6 +117,8 @@ final class XiaomiBluetoothBridge: NSObject {
     private var subscribedUUIDs = Set<CBUUID>()
     private var reconnectWorkItem: DispatchWorkItem?
     private var initializationTimeoutWorkItem: DispatchWorkItem?
+    private var connectTimeoutWorkItem: DispatchWorkItem?
+    private var pairingHealth = BluetoothPairingHealth()
     private var capabilitiesRequested = false
     private var capabilitiesConfirmed = false
     private var modelConfirmation = XiaomiModelConfirmationGate()
@@ -260,7 +262,7 @@ final class XiaomiBluetoothBridge: NSObject {
             return
         }
 
-        state = .scanning
+        state = pairingAwareState(.scanning)
         central.scanForPeripherals(
             withServices: nil,
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
@@ -284,9 +286,44 @@ final class XiaomiBluetoothBridge: NSObject {
         peripheralDelegateProxy = proxy
         candidate.delegate = proxy
         lifecycle = .connecting(generation)
-        state = .connecting
+        state = pairingAwareState(.connecting)
         central.connect(candidate, options: nil)
         AppLogger.shared.write("BLE CONNECTING name=\(candidate.name ?? "unknown")")
+        startConnectTimeout(for: candidate, using: central, generation: generation)
+    }
+
+    /// While the bond is known to be rejected, keep showing the re-pair
+    /// instruction instead of flashing "connecting" on every retry.
+    private func pairingAwareState(_ state: BluetoothBridgeState) -> BluetoothBridgeState {
+        pairingHealth.needsRepair ? .failed(BluetoothConnectPolicy.pairingRemovedMessage) : state
+    }
+
+    private func startConnectTimeout(
+        for candidate: CBPeripheral,
+        using central: CBCentralManager,
+        generation: UInt64
+    ) {
+        connectTimeoutWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self,
+                  self.shouldRun,
+                  self.central === central,
+                  self.isCurrent(candidate),
+                  self.lifecycle == .connecting(generation)
+            else { return }
+            AppLogger.shared.write(
+                "BLE CONNECT TIMEOUT after=\(Int(BluetoothConnectPolicy.connectTimeout))s"
+            )
+            central.cancelPeripheralConnection(candidate)
+            // Drop this central entirely: any late callback for the cancelled
+            // attempt then fails the `self.central === central` guard.
+            self.finishAttempt(reconnectAfter: 1)
+        }
+        connectTimeoutWorkItem = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + BluetoothConnectPolicy.connectTimeout,
+            execute: work
+        )
     }
 
     private func isCandidate(_ candidate: CBPeripheral) -> Bool {
@@ -304,6 +341,8 @@ final class XiaomiBluetoothBridge: NSObject {
         subscribedUUIDs.removeAll()
         initializationTimeoutWorkItem?.cancel()
         initializationTimeoutWorkItem = nil
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
         capabilitiesRequested = false
         capabilitiesConfirmed = false
         modelConfirmation.reset()
@@ -443,6 +482,7 @@ final class XiaomiBluetoothBridge: NSObject {
         initializationTimeoutWorkItem = nil
         lifecycle = .ready(generation)
         settings.peripheralIdentifier = peripheral.identifier
+        pairingHealth.markReady()
         state = .ready(peripheral.name ?? "MI RC")
         AppLogger.shared.write("BLE READY name=\(peripheral.name ?? "MI RC") model_confirmed=true")
     }
@@ -680,6 +720,8 @@ extension XiaomiBluetoothBridge: CBCentralManagerDelegate {
               let generation = centralGeneration,
               lifecycle.acceptsDidConnect(generation: generation)
         else { return }
+        connectTimeoutWorkItem?.cancel()
+        connectTimeoutWorkItem = nil
         lifecycle = .discovering(generation)
         state = .discovering
         startInitializationTimeout(generation: generation)
@@ -699,7 +741,10 @@ extension XiaomiBluetoothBridge: CBCentralManagerDelegate {
         else { return }
         AppLogger.shared.write("BLE CONNECT FAILED error=\(error?.localizedDescription ?? "unknown")")
         settings.peripheralIdentifier = nil
-        let delay = shouldRun ? (requestedReconnectDelay ?? 3) : nil
+        let kind = recordFailure(error)
+        let delay = shouldRun
+            ? (requestedReconnectDelay ?? BluetoothConnectPolicy.retryDelay(after: kind))
+            : nil
         finishAttempt(reconnectAfter: delay)
         if !shouldRun { state = .stopped }
     }
@@ -732,9 +777,23 @@ extension XiaomiBluetoothBridge: CBCentralManagerDelegate {
         handleDisconnect(error: error)
     }
 
+    /// Records a connect/disconnect failure and surfaces a removed bond to the UI.
+    private func recordFailure(_ error: Error?) -> BluetoothConnectFailureKind {
+        let kind = BluetoothConnectPolicy.classify(error)
+        pairingHealth.record(kind)
+        if kind == .pairingRemoved {
+            AppLogger.shared.write("BLE PAIRING REMOVED action=forget-and-repair")
+            if shouldRun { state = .failed(BluetoothConnectPolicy.pairingRemovedMessage) }
+        }
+        return kind
+    }
+
     private func handleDisconnect(error: Error?) {
         AppLogger.shared.write("BLE DISCONNECTED error=\(error?.localizedDescription ?? "none")")
-        let delay = shouldRun ? (requestedReconnectDelay ?? 3) : nil
+        let kind = recordFailure(error)
+        let delay = shouldRun
+            ? (requestedReconnectDelay ?? BluetoothConnectPolicy.retryDelay(after: kind))
+            : nil
         finishAttempt(reconnectAfter: delay)
         if !shouldRun { state = .stopped }
     }

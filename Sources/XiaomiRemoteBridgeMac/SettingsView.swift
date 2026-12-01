@@ -822,6 +822,9 @@ struct SettingsView: View {
 
     private var compactConnectionStatus: String {
         if rc003Connected { return "已连接" }
+        if let compact = BluetoothConnectPolicy.compactStatus(for: model.connectionStatus) {
+            return compact
+        }
         if model.connectionStatus.contains("连接中") || model.connectionStatus.contains("正在") {
             return "连接中"
         }
