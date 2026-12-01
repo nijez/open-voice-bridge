@@ -300,7 +300,9 @@ final class XiaomiBluetoothBridge: NSObject {
                 self.connect(connected, using: central, generation: generation)
                 return
             }
-            if remaining <= 1, self.settings.peripheralIdentifier != nil {
+            if remaining <= 1,
+               let identifier = self.settings.peripheralIdentifier,
+               !central.retrievePeripherals(withIdentifiers: [identifier]).isEmpty {
                 // Scan window over: go back to a direct connect on the saved
                 // identifier (catches directed advertising a scan never sees).
                 self.finishAttempt(reconnectAfter: 0.1)
@@ -532,7 +534,7 @@ final class XiaomiBluetoothBridge: NSObject {
         capabilitiesRequested = true
         write(ATVVProtocol.getCapabilitiesV10)
         lifecycle = .awaitingCapabilities(generation)
-        state = .discovering
+        state = pairingAwareState(.discovering)
         AppLogger.shared.write("ATVV CAPABILITIES requested name=\(peripheral.name ?? "MI RC")")
     }
 
@@ -787,7 +789,7 @@ extension XiaomiBluetoothBridge: CBCentralManagerDelegate {
         connectTimeoutWorkItem?.cancel()
         connectTimeoutWorkItem = nil
         lifecycle = .discovering(generation)
-        state = .discovering
+        state = pairingAwareState(.discovering)
         startInitializationTimeout(generation: generation)
         peripheral.discoverServices([serviceUUID, deviceInformationServiceUUID])
         AppLogger.shared.write("BLE CONNECTED name=\(peripheral.name ?? "unknown")")
