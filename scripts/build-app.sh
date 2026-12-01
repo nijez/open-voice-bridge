@@ -8,6 +8,11 @@ DISPLAY_NAME="小米遥控器桥接"
 OUTPUT_DIR="$ROOT/dist"
 APP_DIR="$OUTPUT_DIR/$DISPLAY_NAME.app"
 ENTITLEMENTS="$ROOT/Resources/XiaomiRemoteBridgeMac.entitlements"
+# A self-signed local identity has no Team ID, so hardened-runtime library
+# validation would refuse to load the bundled Sparkle.framework. Local (non
+# release) identity builds therefore add disable-library-validation.
+LOCAL_ENTITLEMENTS="$ROOT/Resources/XiaomiRemoteBridgeMac.local.entitlements"
+SIGNED_WITH_ENTITLEMENTS="$ENTITLEMENTS"
 EXPECTED_RELEASE_TEAM_ID="T486HD59BP"
 LOCAL_SIGNING_IDENTITY="${OVB_CODESIGN_IDENTITY:-Open Voice Bridge Local Code Signing}"
 
@@ -132,10 +137,12 @@ if [[ "$RELEASE_SIGN" -eq 1 ]]; then
     "$APP_DIR"
 elif rg -Fq "\"$LOCAL_SIGNING_IDENTITY\"" <<<"$AVAILABLE_SIGNING_IDENTITIES"; then
   print "codesign identity: $LOCAL_SIGNING_IDENTITY"
+  test -f "$LOCAL_ENTITLEMENTS"
+  SIGNED_WITH_ENTITLEMENTS="$LOCAL_ENTITLEMENTS"
   sign_sparkle_components "$LOCAL_SIGNING_IDENTITY"
   codesign \
     --force \
-    --entitlements "$ENTITLEMENTS" \
+    --entitlements "$LOCAL_ENTITLEMENTS" \
     --options runtime \
     --sign "$LOCAL_SIGNING_IDENTITY" \
     "$APP_DIR"
@@ -146,7 +153,7 @@ else
 fi
 codesign --verify --deep --strict "$APP_DIR"
 
-EXPECTED_ENTITLEMENTS="$(plutil -convert xml1 -o - "$ENTITLEMENTS")"
+EXPECTED_ENTITLEMENTS="$(plutil -convert xml1 -o - "$SIGNED_WITH_ENTITLEMENTS")"
 SIGNED_ENTITLEMENTS="$(codesign -d --entitlements :- "$APP_DIR" 2>/dev/null)"
 NORMALIZED_SIGNED_ENTITLEMENTS="$(plutil -convert xml1 -o - - <<<"$SIGNED_ENTITLEMENTS")"
 if [[ "$NORMALIZED_SIGNED_ENTITLEMENTS" != "$EXPECTED_ENTITLEMENTS" ]]; then
