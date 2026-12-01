@@ -135,6 +135,12 @@ enum BluetoothConnectPolicy {
     /// fresh central instead of waiting forever.
     static let connectTimeout: TimeInterval = 20
 
+    /// While scanning, how often to ask macOS whether it has already connected
+    /// the remote itself (a bonded HID remote often reconnects to the system
+    /// with directed advertising that a scan never reports).
+    static let connectedPeripheralPollInterval: TimeInterval = 10
+
+    static let pairingRemovedPrefix = "配对已失效"
     static let pairingRemovedMessage =
         "配对已失效：请在系统设置 › 蓝牙中忘记该遥控器，再让遥控器进入配对模式（通常同时按住主页键和菜单键）重新配对"
 
@@ -165,7 +171,7 @@ enum BluetoothConnectPolicy {
 
     /// Short label for the connection overview pill, or nil to keep the default.
     static func compactStatus(for connectionStatus: String) -> String? {
-        connectionStatus == pairingRemovedMessage ? "需重新配对" : nil
+        connectionStatus.hasPrefix(pairingRemovedPrefix) ? "需重新配对" : nil
     }
 }
 
@@ -178,7 +184,8 @@ struct BluetoothPairingHealth: Equatable {
         if kind == .pairingRemoved { needsRepair = true }
     }
 
-    mutating func markReady() {
+    /// A successful link-layer connect proves macOS and the remote share a bond.
+    mutating func markConnected() {
         needsRepair = false
     }
 }

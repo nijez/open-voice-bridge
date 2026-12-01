@@ -3,6 +3,12 @@ import Foundation
 final class AppLogger {
     static let shared = AppLogger()
 
+    static let maxLogBytes = 2_000_000
+
+    static func shouldRotate(currentSize: Int) -> Bool {
+        currentSize >= maxLogBytes
+    }
+
     let logURL: URL
     private let queue = DispatchQueue(label: "XiaomiRemoteBridgeMac.logger")
     private let formatter = ISO8601DateFormatter()
@@ -19,6 +25,12 @@ final class AppLogger {
         let line = "\(formatter.string(from: Date())) \(message)\n"
         queue.async { [logURL] in
             let data = Data(line.utf8)
+            if let size = (try? FileManager.default.attributesOfItem(atPath: logURL.path))?[.size] as? Int,
+               Self.shouldRotate(currentSize: size) {
+                let rotated = logURL.appendingPathExtension("1")
+                try? FileManager.default.removeItem(at: rotated)
+                try? FileManager.default.moveItem(at: logURL, to: rotated)
+            }
             if FileManager.default.fileExists(atPath: logURL.path),
                let handle = try? FileHandle(forWritingTo: logURL) {
                 defer { try? handle.close() }

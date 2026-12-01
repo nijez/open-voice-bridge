@@ -2164,9 +2164,20 @@ do {
     check(health.needsRepair, "BLE pairing health: a removed bond demands re-pairing")
     health.record(.transient)
     check(health.needsRepair, "BLE pairing health: a later timeout does not hide the removed-bond warning")
-    health.markReady()
-    check(!health.needsRepair, "BLE pairing health: a fully initialized connection clears the warning")
+    health.markConnected()
+    check(!health.needsRepair, "BLE pairing health: any successful link-layer connect proves the bond and clears the warning")
 }
+check(
+    BluetoothConnectPolicy.compactStatus(for: BluetoothConnectPolicy.pairingRemovedMessage + "（第 3 次）") == "需重新配对" &&
+        BluetoothConnectPolicy.compactStatus(for: "已连接 小米蓝牙语音遥控器") == nil,
+    "BLE connect policy: the re-pair pill keys off a stable prefix, not the exact sentence"
+)
+check(
+    !AppLogger.shouldRotate(currentSize: AppLogger.maxLogBytes - 1) &&
+        AppLogger.shouldRotate(currentSize: AppLogger.maxLogBytes) &&
+        AppLogger.maxLogBytes >= 1_000_000,
+    "app logger: runtime.log rotates at a fixed cap instead of growing without bound"
+)
 check(
     BluetoothConnectPolicy.compactStatus(for: BluetoothConnectPolicy.pairingRemovedMessage) == "需重新配对" &&
         BluetoothConnectPolicy.compactStatus(for: "正在连接遥控器") == nil,
