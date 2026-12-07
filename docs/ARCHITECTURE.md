@@ -73,7 +73,8 @@ Xiaomi RC003 当前由 `XiaomiBluetoothBridge`、`HIDRemoteMonitor` 和 `RemoteV
 - 不自动修改系统默认输入/输出；
 - 不上传或保存语音；
 - 测试音不能阻塞真实语音；
-- 新一代连接不能接受旧一代回调或音频帧。
+- 新一代连接不能接受旧一代回调或音频帧；
+- 音频图变化后必须自愈：输出引擎失效时按同一目标设备重建并在日志留下 `AUDIO STALLED` / `AUDIO RECOVERED` 一类的可诊断记录，不得静默丢弃语音帧。判断“失效”必须回读输出单元真正绑定的设备（解析成 UID 后与请求比对），不能只看 `AVAudioEngine.isRunning`：CoreAudio 重启后引擎仍自报运行，音频单元却还挂在旧的 AudioDeviceID 上，缓冲会被照收不误地丢掉。
 
 ### 5. Action mapping
 
