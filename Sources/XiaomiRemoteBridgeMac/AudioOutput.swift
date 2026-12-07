@@ -97,6 +97,12 @@ enum CoreAudioDeviceCatalog {
         return value?.takeUnretainedValue() as String?
     }
 
+    /// UID of a live device ID, or nil when that ID no longer names a device.
+    /// Read-back is how a stale binding is told apart from a healthy one.
+    static func deviceUID(_ deviceID: AudioDeviceID) -> String? {
+        stringProperty(deviceID, selector: kAudioDevicePropertyDeviceUID)
+    }
+
     private static func channelCount(
         for deviceID: AudioDeviceID,
         scope: AudioObjectPropertyScope
@@ -150,6 +156,7 @@ final class VirtualAudioOutput {
     private var isRebuilding = false
     private let stallLock = NSLock()
     private var stalledReported = false
+    private var lastBindingCheck = Date.distantPast
 
     init(diagnostics: AudioPathDiagnostics = AudioPathDiagnostics()) {
         self.diagnostics = diagnostics
@@ -208,6 +215,12 @@ final class VirtualAudioOutput {
             clearStalledFlag()
             observeConfigurationChanges(of: engine)
             installDeviceListListener()
+            // A selection can be accepted and then overridden by the driver while the
+            // engine starts, which is the silent half of the same failure: read the
+            // device back instead of trusting the request.
+            if !outputIsHealthy() {
+                AppLogger.shared.write("AUDIO BIND mismatch")
+            }
             // Log de-identified: the device name/UID is shown in the UI status
             // above but must never be written to the on-disk log.
             AppLogger.shared.write("AUDIO READY")
@@ -220,7 +233,7 @@ final class VirtualAudioOutput {
     }
 
     var isReadyForTestTone: Bool {
-        selectedDevice != nil && engine?.isRunning == true
+        selectedDevice != nil && outputIsHealthy()
     }
 
     /// Schedules the test tone and reports actual playback completion via `scheduleBuffer`'s
@@ -272,6 +285,17 @@ final class VirtualAudioOutput {
         diagnosticsSession: AudioPathDiagnostics.Session? = nil
     ) -> Bool {
         guard let player, engine?.isRunning == true else {
+            if let diagnosticsSession {
+                diagnostics.recordQueueRejected(for: diagnosticsSession)
+            }
+            noteOutputStalled()
+            return false
+        }
+        // A running engine is not proof that audio still reaches the device (see
+        // AudioOutputBinding). Checked at most once a second so a long dictation does
+        // not pay for a HAL round trip per 20 ms buffer, while a dead binding is still
+        // caught when no notification ever arrives.
+        if bindingCheckIsDue(), !outputIsHealthy() {
             if let diagnosticsSession {
                 diagnostics.recordQueueRejected(for: diagnosticsSession)
             }
@@ -365,7 +389,45 @@ final class VirtualAudioOutput {
     private func clearStalledFlag() {
         stallLock.lock()
         stalledReported = false
+        lastBindingCheck = Date.distantPast
         stallLock.unlock()
+    }
+
+    /// Rate limit for the binding read-back, since it is two HAL round trips.
+    private func bindingCheckIsDue() -> Bool {
+        stallLock.lock()
+        defer { stallLock.unlock() }
+        let now = Date()
+        guard now.timeIntervalSince(lastBindingCheck) >= 1 else { return false }
+        lastBindingCheck = now
+        return true
+    }
+
+    /// The device the output unit is *actually* bound to, read back from the unit and
+    /// resolved to a UID: after a CoreAudio restart the stale ID names another device
+    /// or names nothing, and only the read-back shows it.
+    private func boundDeviceUID() -> String? {
+        guard let unit = engine?.outputNode.audioUnit else { return nil }
+        var deviceID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        let status = AudioUnitGetProperty(
+            unit,
+            kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global,
+            0,
+            &deviceID,
+            &size
+        )
+        guard status == noErr, deviceID != 0 else { return nil }
+        return CoreAudioDeviceCatalog.deviceUID(deviceID)
+    }
+
+    private func outputIsHealthy() -> Bool {
+        AudioOutputBinding.isHealthy(
+            engineRunning: engine?.isRunning == true,
+            requestedUID: configuredDeviceUID,
+            boundUID: boundDeviceUID()
+        )
     }
 
     private func requestRecovery(reason: String) {
@@ -393,9 +455,11 @@ final class VirtualAudioOutput {
         // A device coming or going does not necessarily break our engine — the virtual
         // output often keeps playing through an unrelated device change. Rebuilding then
         // would drop the voice that is in flight, so the rebuild only happens once the
-        // engine really stopped (AVAudioEngine stops it before posting the notification,
-        // and a rejected buffer already means it is gone).
-        guard engine?.isRunning != true else {
+        // output has really stopped feeding the requested device. `isRunning` alone is
+        // not that test: a CoreAudio restart leaves a running engine bound to a device ID
+        // that no longer names the picked device.
+        guard !outputIsHealthy() else {
+            AppLogger.shared.write("AUDIO RECOVER skipped reason=\(reason) still_bound=true")
             recoveryPolicy.reset()
             return
         }

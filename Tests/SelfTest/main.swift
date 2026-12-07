@@ -2187,6 +2187,46 @@ check(
     "output recovery: a healthy engine forgets the burst and the attempt count"
 )
 
+// MARK: - Output binding health
+
+// The outage this rule exists for: after a CoreAudio restart (a HAL driver being
+// installed is enough) the engine still reports that it runs while its audio unit
+// sits on a device ID that now names another device or nothing at all. Buffers are
+// accepted and nothing reaches the virtual output, so only the read-back shows it.
+check(
+    AudioOutputBinding.isHealthy(
+        engineRunning: true,
+        requestedUID: "BlackHole2ch_UID",
+        boundUID: "BlackHole2ch_UID"
+    ),
+    "output binding: a running engine on the requested device is healthy"
+)
+check(
+    !AudioOutputBinding.isHealthy(
+        engineRunning: true,
+        requestedUID: "BlackHole2ch_UID",
+        boundUID: "SomeOtherDevice_UID"
+    ),
+    "output binding: a running engine on another device is not healthy"
+)
+check(
+    !AudioOutputBinding.isHealthy(
+        engineRunning: true,
+        requestedUID: "BlackHole2ch_UID",
+        boundUID: nil
+    ),
+    "output binding: a running engine whose binding cannot be read is not healthy"
+)
+check(
+    !AudioOutputBinding.isHealthy(
+        engineRunning: false,
+        requestedUID: "BlackHole2ch_UID",
+        boundUID: "BlackHole2ch_UID"
+    ) &&
+        !AudioOutputBinding.isHealthy(engineRunning: true, requestedUID: "", boundUID: ""),
+    "output binding: a stopped engine or an unset request is never healthy"
+)
+
 print("RESULT passed=\(passed) failed=\(failed)")
 if failed > 0 {
     exit(1)
