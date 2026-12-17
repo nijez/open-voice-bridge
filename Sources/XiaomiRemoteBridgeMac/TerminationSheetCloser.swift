@@ -20,15 +20,28 @@ enum TerminationSheetCloser {
     @discardableResult
     static func closeAttachedSheets(in windows: [NSWindow]) -> Int {
         var closed = 0
-        for window in windows {
+        // Innermost first: a sheet that itself hosts a sheet must not be
+        // ended while its child is still attached.
+        for window in windows.sorted(by: { sheetDepth($0) > sheetDepth($1) }) {
             // Sheets can stack; bound the loop in case a sheet refuses to end.
             var remaining = 8
             while let sheet = window.attachedSheet, remaining > 0 {
                 window.endSheet(sheet, returnCode: .cancel)
-                closed += 1
                 remaining -= 1
+                guard window.attachedSheet !== sheet else { break }
+                closed += 1
             }
         }
         return closed
+    }
+
+    private static func sheetDepth(_ window: NSWindow) -> Int {
+        var depth = 0
+        var current = window.sheetParent
+        while let parent = current, depth < 16 {
+            depth += 1
+            current = parent.sheetParent
+        }
+        return depth
     }
 }

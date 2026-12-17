@@ -54,6 +54,26 @@ struct TerminationSheetCloserTests {
         #expect(response == .cancel)
     }
 
+    @Test func closesNestedSheetsInnermostFirstWhateverTheWindowOrder() {
+        let host = makeWindow()
+        let outer = makeWindow()
+        let inner = makeWindow()
+        defer { [host, outer, inner].forEach { $0.close() } }
+        var endedOrder: [String] = []
+        host.beginSheet(outer) { _ in endedOrder.append("outer") }
+        outer.beginSheet(inner) { _ in endedOrder.append("inner") }
+        #expect(outer.attachedSheet === inner)
+
+        // Parent listed first: a naive pass would end `outer` while `inner`
+        // is still attached to it.
+        let closed = TerminationSheetCloser.closeAttachedSheets(in: [host, outer, inner])
+
+        #expect(closed == 2)
+        #expect(host.attachedSheet == nil)
+        #expect(outer.attachedSheet == nil)
+        #expect(endedOrder == ["inner", "outer"])
+    }
+
     @Test func returnsZeroWhenNothingIsAttached() {
         let window = makeWindow()
         defer { window.close() }
