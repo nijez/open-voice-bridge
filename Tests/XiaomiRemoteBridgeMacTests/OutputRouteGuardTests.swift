@@ -4,6 +4,36 @@ import Foundation
 import Testing
 @testable import XiaomiRemoteBridgeMac
 
+@Suite("Player start safety")
+struct PlayerStartSafetyTests {
+    /// 2026-12-17 05:42 crash: the engine was stopped by a settling device
+    /// between `engine.start()` and `player.play()`, and AVAudioPlayerNode
+    /// raised an Objective-C exception that aborted the app.
+    @Test func aPlayerThatAVFAudioRefusesToStartFailsInsteadOfCrashing() {
+        // A player without an engine makes AVFAudio raise from the same
+        // StartImpl path as the crash ("required condition is false").
+        let player = AVAudioPlayerNode()
+        #expect(!VirtualAudioOutput.startPlayer(player))
+        #expect(!player.isPlaying)
+    }
+
+    @Test func aHealthyPlayerStarts() throws {
+        // Offline manual rendering: a running engine without touching any real
+        // output device (the device suite changes BlackHole's sample rate).
+        let engine = AVAudioEngine()
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1_024)
+        let player = AVAudioPlayerNode()
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        engine.prepare()
+        try engine.start()
+        defer { engine.stop() }
+        #expect(VirtualAudioOutput.startPlayer(player))
+        #expect(player.isPlaying)
+    }
+}
+
 @Suite("Output route guard")
 struct OutputRouteGuardTests {
     private func verdict(
@@ -239,6 +269,18 @@ struct OutputRouteDeviceTests {
         #expect(output.rebuildCount == settled)
         #expect(output.isReadyForTestTone)
         #expect(output.actualOutputUID() == Self.blackHoleUID)
+    }
+
+    @Test(.enabled(if: hasDevices))
+    func aRefusedPlayerStartOnAHealthyLookingRouteForcesARebuild() async throws {
+        let output = try await settledOutput()
+        defer { output.stop() }
+        // AVFAudio refused play() although engine, device and trust look fine:
+        // the repair must rebuild instead of finding `.deliver` and idling.
+        output.handleRefusedPlayerStartForTesting()
+        #expect(!output.enqueue(samples: [0, 0, 0, 0]))
+        try await waitUntil("rebuilt route") { output.rebuildCount == 1 && output.isReadyForTestTone }
+        #expect(output.enqueue(samples: [0, 0, 0, 0]))
     }
 
     @Test(.enabled(if: hasDevices))

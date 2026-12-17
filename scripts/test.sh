@@ -129,4 +129,15 @@ if ! rg -q 'AudioDiagnosticsRefreshController' \
 fi
 print "PASS BridgeAppModel delegates diagnostics scheduling to one lifecycle controller"
 
+AUDIO_OUTPUT_SOURCE="$ROOT/Sources/XiaomiRemoteBridgeMac/AudioOutput.swift"
+if [ "$(rg -c '\.play\(\)' "$ROOT/Sources/XiaomiRemoteBridgeMac")" != "" ]; then
+  print -u2 "FAIL a bare AVAudioPlayerNode .play() can abort the app; use VirtualAudioOutput.startPlayer"
+  exit 1
+fi
+if ! rg -Fq 'OVBStartPlayerCatchingException(player' "$AUDIO_OUTPUT_SOURCE"; then
+  print -u2 "FAIL VirtualAudioOutput.startPlayer no longer catches AVFAudio exceptions"
+  exit 1
+fi
+print "PASS every AVAudioPlayerNode start goes through the exception-safe startPlayer"
+
 xcrun swift build

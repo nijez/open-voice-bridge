@@ -15,10 +15,15 @@ let package = Package(
             name: "Sparkle",
             path: "Vendor/Sparkle.xcframework"
         ),
+        .target(
+            name: "OVBObjCSupport",
+            path: "Sources/OVBObjCSupport"
+        ),
         .executableTarget(
             name: "XiaomiRemoteBridgeMac",
             dependencies: [
-                "Sparkle"
+                "Sparkle",
+                "OVBObjCSupport",
             ],
             path: "Sources/XiaomiRemoteBridgeMac",
             linkerSettings: [

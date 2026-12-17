@@ -2,6 +2,7 @@ import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
+import OVBObjCSupport
 
 struct AudioDeviceInfo: Identifiable, Equatable {
     let id: AudioDeviceID
@@ -250,7 +251,10 @@ final class VirtualAudioOutput {
         switch routeVerdict() {
         case .deliver:
             // The player may have been silenced while the route looked wrong.
-            if let player, !player.isPlaying { player.play() }
+            if let player, !player.isPlaying, !Self.startPlayer(player) {
+                refusedPlayerStart()
+                return false
+            }
             return true
         case .reject:
             return false
@@ -326,7 +330,6 @@ final class VirtualAudioOutput {
         do {
             engine.prepare()
             try engine.start()
-            player.play()
         } catch {
             engine.stop()
             removeConfigurationObserver()
@@ -337,6 +340,12 @@ final class VirtualAudioOutput {
         self.engine = engine
         self.player = player
         selectedDevice = device
+        guard Self.startPlayer(player) else {
+            teardownEngine()
+            status = "语音输出未能连接到所选设备（已停止输出，不会改用其他设备）"
+            AppLogger.shared.write("AUDIO ROUTE lost reason=player_start_refused")
+            return false
+        }
         // A fresh engine bound to the current device ID is trusted on its own
         // merits; it is verified right here.
         routeTrusted = true
@@ -584,7 +593,17 @@ final class VirtualAudioOutput {
         guard let player, engine?.isRunning == true else { return }
         player.stop()
         player.reset()
-        player.play()
+        if !Self.startPlayer(player) {
+            refusedPlayerStart()
+        }
+    }
+
+    /// The engine may still look healthy when AVFAudio refuses to start the
+    /// player; distrust the route so the repair really rebuilds it instead of
+    /// finding `.deliver` and leaving every later buffer to fail the same way.
+    private func refusedPlayerStart() {
+        routeTrusted = false
+        scheduleRepair(reason: "player_start_refused")
     }
 
     func stop() {
@@ -614,6 +633,21 @@ final class VirtualAudioOutput {
         selectedDevice = nil
     }
 
+    /// Starts a player without letting AVFAudio abort the app. `play()` raises
+    /// an Objective-C exception (uncatchable in Swift) when its engine is not in
+    /// a playable state, which a device reset can cause at any moment between
+    /// our own checks and the call (crash 2026-12-17 05:42 during a coreaudiod
+    /// restart). A refused start is reported as false and handled like any
+    /// other broken route.
+    static func startPlayer(_ player: AVAudioPlayerNode) -> Bool {
+        var reason: NSString?
+        let started = OVBStartPlayerCatchingException(player, &reason)
+        if !started {
+            AppLogger.shared.write("AUDIO ERROR player_start_refused reason=\(reason ?? "unknown")")
+        }
+        return started && player.isPlaying
+    }
+
     // MARK: Test hooks (tests only; production code never calls these)
 
     /// Rebinds the running engine to another device, reproducing the drift a
@@ -629,6 +663,10 @@ final class VirtualAudioOutput {
             &id,
             UInt32(MemoryLayout<AudioDeviceID>.size)
         )
+    }
+
+    func handleRefusedPlayerStartForTesting() {
+        refusedPlayerStart()
     }
 
     var isPlayerActiveForTesting: Bool {
