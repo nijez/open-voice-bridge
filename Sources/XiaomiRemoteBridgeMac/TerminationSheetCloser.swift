@@ -14,8 +14,9 @@ import AppKit
 /// — must clear sheets first.
 @MainActor
 enum TerminationSheetCloser {
-    /// Ends every attached sheet with `.cancel`, so an alert's completion
-    /// handler sees a non-first-button response and takes no action.
+    /// Ends every attached sheet with `.cancel`. Completion handlers still
+    /// run; for the HID reminder that only dismisses it for this launch,
+    /// because `.cancel` is not its first-button (open Settings) response.
     /// Returns the number of sheets closed.
     @discardableResult
     static func closeAttachedSheets(in windows: [NSWindow]) -> Int {

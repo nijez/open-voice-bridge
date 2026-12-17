@@ -90,10 +90,10 @@ private final class XiaomiRemoteBridgeAppDelegate: NSObject, NSApplicationDelega
         withReplyEvent replyEvent: NSAppleEventDescriptor
     ) {
         terminateClosingSheets(reason: "apple_event")
-        // Reaching here means termination was aborted (for example by an
-        // app-modal session). Report userCanceledErr like AppKit's default
-        // handler, so AppleScript and logout see the refusal instead of a
-        // false success.
+        // terminate only returns when AppKit aborted termination (nothing in
+        // this app cancels it today; this guards future vetoes). Report
+        // userCanceledErr like AppKit's default handler, so AppleScript and
+        // logout see the refusal instead of a false success.
         replyEvent.setParam(
             NSAppleEventDescriptor(int32: Int32(userCanceledErr)),
             forKeyword: AEKeyword(keyErrorNumber)
