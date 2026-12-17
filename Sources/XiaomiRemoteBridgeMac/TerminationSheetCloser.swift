@@ -1,0 +1,34 @@
+import AppKit
+
+/// Closes window-modal sheets before the app terminates.
+///
+/// AppKit refuses to terminate while a window has a sheet it cannot dismiss on
+/// its own (any NSAlert with more than one button, or a custom sheet such as
+/// the SwiftUI shortcut recorder). It logs "App termination blocked by modal
+/// sheet", answers a quit Apple event with userCanceledErr (-128), and aborts
+/// `NSApp.terminate(_:)` without ever calling `applicationShouldTerminate`.
+/// The HID permission reminder is such a sheet, and it can sit unnoticed on a
+/// Settings window behind other apps, so every quit path — the status-bar
+/// menu, Dock/AppleScript/`NSRunningApplication.terminate()`, and SIGTERM
+/// (which `forceTerminate()` sends and this app maps to a graceful terminate)
+/// — must clear sheets first.
+@MainActor
+enum TerminationSheetCloser {
+    /// Ends every attached sheet with `.cancel`, so an alert's completion
+    /// handler sees a non-first-button response and takes no action.
+    /// Returns the number of sheets closed.
+    @discardableResult
+    static func closeAttachedSheets(in windows: [NSWindow]) -> Int {
+        var closed = 0
+        for window in windows {
+            // Sheets can stack; bound the loop in case a sheet refuses to end.
+            var remaining = 8
+            while let sheet = window.attachedSheet, remaining > 0 {
+                window.endSheet(sheet, returnCode: .cancel)
+                closed += 1
+                remaining -= 1
+            }
+        }
+        return closed
+    }
+}

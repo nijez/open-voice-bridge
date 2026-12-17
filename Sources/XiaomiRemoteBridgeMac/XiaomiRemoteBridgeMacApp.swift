@@ -36,6 +36,7 @@ private final class XiaomiRemoteBridgeAppDelegate: NSObject, NSApplicationDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         installTerminationSignalHandlers()
+        installQuitAppleEventHandler()
         configureStatusItem()
         observeModel()
         model.reconcileLaunchAtLogin()
@@ -63,12 +64,40 @@ private final class XiaomiRemoteBridgeAppDelegate: NSObject, NSApplicationDelega
                 signal: signalNumber,
                 queue: .main
             )
-            source.setEventHandler {
-                NSApp.terminate(nil)
+            source.setEventHandler { [weak self] in
+                self?.terminateClosingSheets(reason: "signal")
             }
             source.resume()
             terminationSignalSources.append(source)
         }
+    }
+
+    /// Replaces AppKit's default quit Apple event handler, which refuses to quit
+    /// (userCanceledErr -128) while a sheet is attached and never reaches the
+    /// delegate. Dock Quit, AppleScript `quit`, logout and
+    /// `NSRunningApplication.terminate()` all arrive here.
+    private func installQuitAppleEventHandler() {
+        NSAppleEventManager.shared().setEventHandler(
+            self,
+            andSelector: #selector(handleQuitAppleEvent(_:withReplyEvent:)),
+            forEventClass: AEEventClass(kCoreEventClass),
+            andEventID: AEEventID(kAEQuitApplication)
+        )
+    }
+
+    @objc private func handleQuitAppleEvent(
+        _ event: NSAppleEventDescriptor,
+        withReplyEvent replyEvent: NSAppleEventDescriptor
+    ) {
+        terminateClosingSheets(reason: "apple_event")
+    }
+
+    /// Every quit path goes through here: AppKit aborts termination while a
+    /// sheet such as the HID permission reminder is attached.
+    private func terminateClosingSheets(reason: String) {
+        let closed = TerminationSheetCloser.closeAttachedSheets(in: NSApp.windows)
+        AppLogger.shared.write("APP QUIT reason=\(reason) closed_sheets=\(closed)")
+        NSApp.terminate(nil)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -308,6 +337,6 @@ private final class XiaomiRemoteBridgeAppDelegate: NSObject, NSApplicationDelega
     }
 
     @objc private func quit() {
-        NSApp.terminate(nil)
+        terminateClosingSheets(reason: "menu")
     }
 }
