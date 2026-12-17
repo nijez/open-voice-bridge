@@ -215,6 +215,12 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         cancelTestToneIfNeeded(statusMessage: "设备已更新，测试音已取消", logReason: "device_reconfigure")
         resetRemoteAudioDiagnostics()
         _ = audioOutput.configure(deviceUID: settings.selectedAudioDeviceUID)
+        publishAudioRouteStatus()
+    }
+
+    /// Also called by the output itself after it rebuilt (or lost) its route on
+    /// a CoreAudio change, so the UI never keeps showing a route that is gone.
+    private func publishAudioRouteStatus() {
         audioStatus = audioOutput.status
         testToneStatus = audioOutput.isReadyForTestTone
             ? "可发送测试音"
@@ -225,6 +231,11 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
     // MARK: Local Mac-keyboard Fn microphone compatibility
 
     private func configureLocalMicBridge() {
+        audioOutput.onRouteStatusChange = { [weak self] in
+            // A rebuild replaced the player node, so an in-flight test tone is gone.
+            self?.cancelTestToneIfNeeded(statusMessage: "语音输出设备已重新连接，测试音已取消", logReason: "route_rebuild")
+            self?.publishAudioRouteStatus()
+        }
         localMicBridge.sampleSink = { [weak self] samples in
             self?.audioOutput.enqueue(samples: samples)
         }
@@ -498,6 +509,8 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                 testToneStatus = "测试音正在播放中"
             } else {
                 testToneStatus = "未选择语音输出设备或设备不可用"
+                // The device may exist while its route is stale: ask for a repair.
+                audioOutput.repairRouteIfNeeded()
             }
             return
         }
